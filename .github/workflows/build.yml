@@ -1,0 +1,61 @@
+name: Build JAR
+
+on:
+  workflow_dispatch:
+    inputs:
+      java:
+        description: "Java version (8, 17, 21, 25)"
+        default: "21"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java }}
+
+      - name: Extract and build
+        run: |
+          set -euo pipefail
+          unzip -q ./*.zip -d project
+          mkdir result
+          BUILD=$(find project -type f \( -name 'settings.gradle*' -o -name 'build.gradle*' -o -name pom.xml \) -printf '%d %p\n' | sort -n | awk 'NR==1' | cut -d' ' -f2-)
+
+          if [ -n "$BUILD" ]; then
+            cd "$(dirname "$BUILD")"
+            if [[ "$BUILD" == *pom.xml ]]; then
+              mvn -B package
+            elif [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+              sed -i 's/\r$//' gradlew
+              bash gradlew build --no-daemon
+            else
+              gradle build --no-daemon
+            fi
+            find . \( -path '*/build/libs/*.jar' -o -path '*/target/*.jar' \) -exec cp {} "$GITHUB_WORKSPACE/result/" \;
+          else
+            cd project
+            mkdir /tmp/classes
+            find . -name '*.java' | sed 's/.*/"&"/' > /tmp/sources.txt
+            javac -d /tmp/classes @/tmp/sources.txt
+            SRC=$(find . -type d -name src | awk 'NR==1')
+            if [ -n "$SRC" ]; then
+              (cd "$SRC" && find . -type f ! -name '*.java' -exec cp --parents {} /tmp/classes \;)
+            fi
+            MAIN_FILE=$( (grep -rlE 'static[[:space:]]+void[[:space:]]+main' --include='*.java' . || true) | awk 'NR==1')
+            OPTS=()
+            if [ -n "$MAIN_FILE" ]; then
+              PKG=$(sed -nE 's/^[[:space:]]*package[[:space:]]+([A-Za-z0-9_.]+)[[:space:]]*;.*/\1/p' "$MAIN_FILE" | awk 'NR==1')
+              OPTS=(--main-class "${PKG:+$PKG.}$(basename "$MAIN_FILE" .java)")
+            fi
+            jar --create --file "$GITHUB_WORKSPACE/result/app.jar" "${OPTS[@]}" -C /tmp/classes .
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: jar
+          path: result/*.jar
+          if-no-files-found: error
