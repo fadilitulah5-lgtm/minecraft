@@ -1,6 +1,7 @@
 name: Build JAR
 
 on:
+  push:
   workflow_dispatch:
     inputs:
       java:
@@ -16,43 +17,33 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: ${{ inputs.java }}
+          java-version: ${{ inputs.java || '21' }}
 
       - name: Extract and build
         run: |
           set -euo pipefail
           unzip -q ./*.zip -d project
-          mkdir result
-          BUILD=$(find project -type f \( -name 'settings.gradle*' -o -name 'build.gradle*' -o -name pom.xml \) -printf '%d %p\n' | sort -n | awk 'NR==1' | cut -d' ' -f2-)
+          find project -type f \( -name '*.gradle' -o -name '*.kts' -o -name '*.properties' -o -name '*.java' -o -name '*.json' -o -name '*.toml' \) -exec sed -i '1s/^\xEF\xBB\xBF//' {} +
 
-          if [ -n "$BUILD" ]; then
-            cd "$(dirname "$BUILD")"
-            if [[ "$BUILD" == *pom.xml ]]; then
-              mvn -B package
-            elif [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-              sed -i 's/\r$//' gradlew
-              bash gradlew build --no-daemon
-            else
-              gradle build --no-daemon
-            fi
-            find . \( -path '*/build/libs/*.jar' -o -path '*/target/*.jar' \) -exec cp {} "$GITHUB_WORKSPACE/result/" \;
+          BUILD=$(find project -type f \( -name 'settings.gradle*' -o -name 'build.gradle*' \) -printf '%d %p\n' | sort -n | awk 'NR==1' | cut -d' ' -f2-)
+          test -n "$BUILD"
+          cd "$(dirname "$BUILD")"
+
+          PROPS=gradle/wrapper/gradle-wrapper.properties
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            sed -i 's/\r$//' gradlew
+            bash gradlew build --no-daemon
+          elif [ -f "$PROPS" ]; then
+            URL=$(sed -n 's/^distributionUrl=//p' "$PROPS" | tr -d '\r\\')
+            curl -fsSL "$URL" -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /tmp/gradle
+            /tmp/gradle/*/bin/gradle build --no-daemon
           else
-            cd project
-            mkdir /tmp/classes
-            find . -name '*.java' | sed 's/.*/"&"/' > /tmp/sources.txt
-            javac -d /tmp/classes @/tmp/sources.txt
-            SRC=$(find . -type d -name src | awk 'NR==1')
-            if [ -n "$SRC" ]; then
-              (cd "$SRC" && find . -type f ! -name '*.java' -exec cp --parents {} /tmp/classes \;)
-            fi
-            MAIN_FILE=$( (grep -rlE 'static[[:space:]]+void[[:space:]]+main' --include='*.java' . || true) | awk 'NR==1')
-            OPTS=()
-            if [ -n "$MAIN_FILE" ]; then
-              PKG=$(sed -nE 's/^[[:space:]]*package[[:space:]]+([A-Za-z0-9_.]+)[[:space:]]*;.*/\1/p' "$MAIN_FILE" | awk 'NR==1')
-              OPTS=(--main-class "${PKG:+$PKG.}$(basename "$MAIN_FILE" .java)")
-            fi
-            jar --create --file "$GITHUB_WORKSPACE/result/app.jar" "${OPTS[@]}" -C /tmp/classes .
+            gradle build --no-daemon
           fi
+
+          mkdir "$GITHUB_WORKSPACE/result"
+          find . -path '*/build/libs/*.jar' -exec cp {} "$GITHUB_WORKSPACE/result/" \;
 
       - uses: actions/upload-artifact@v7
         with:
