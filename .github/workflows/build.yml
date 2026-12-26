@@ -3,10 +3,6 @@ name: Build JAR
 on:
   push:
   workflow_dispatch:
-    inputs:
-      java:
-        description: "Java version (8, 17, 21, 25)"
-        default: "21"
 
 jobs:
   build:
@@ -17,30 +13,29 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: ${{ inputs.java || '21' }}
+          java-version: '21'
 
       - name: Extract and build
         run: |
           set -euo pipefail
           unzip -q ./*.zip -d project
-          find project -type f \( -name '*.gradle' -o -name '*.kts' -o -name '*.properties' -o -name '*.java' -o -name '*.json' -o -name '*.toml' \) -exec sed -i '1s/^\xEF\xBB\xBF//' {} +
+          find project -type f \( -name '*.gradle' -o -name '*.properties' -o -name '*.java' -o -name '*.json' \) -exec sed -i '1s/^\xEF\xBB\xBF//' {} +
 
-          BUILD=$(find project -type f \( -name 'settings.gradle*' -o -name 'build.gradle*' \) -printf '%d %p\n' | sort -n | awk 'NR==1' | cut -d' ' -f2-)
-          test -n "$BUILD"
-          cd "$(dirname "$BUILD")"
+          cd "$(dirname "$(find project -name settings.gradle | awk 'NR==1')")"
 
-          PROPS=gradle/wrapper/gradle-wrapper.properties
-          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            sed -i 's/\r$//' gradlew
-            bash gradlew build --no-daemon
-          elif [ -f "$PROPS" ]; then
-            URL=$(sed -n 's/^distributionUrl=//p' "$PROPS" | tr -d '\r\\')
-            curl -fsSL "$URL" -o /tmp/gradle.zip
-            unzip -q /tmp/gradle.zip -d /tmp/gradle
-            /tmp/gradle/*/bin/gradle build --no-daemon
-          else
-            gradle build --no-daemon
+          sed -i -E "s/(id[ (]*['\"]fabric-loom['\"]\)?[[:space:]]+version[[:space:]]+)['\"][^'\"]*['\"]/\1'1.14-SNAPSHOT'/" build.gradle settings.gradle
+          if [ -f gradle.properties ]; then
+            sed -i -E 's/^([[:space:]]*loom_version[[:space:]]*=).*/\1 1.14-SNAPSHOT/' gradle.properties
           fi
+
+          echo "----- build settings -----"
+          cat build.gradle
+          if [ -f gradle.properties ]; then cat gradle.properties; fi
+          echo "--------------------------"
+
+          curl -fsSL https://services.gradle.org/distributions/gradle-9.2.1-bin.zip -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp/gradle
+          /tmp/gradle/gradle-9.2.1/bin/gradle build --no-daemon
 
           mkdir "$GITHUB_WORKSPACE/result"
           find . -path '*/build/libs/*.jar' -exec cp {} "$GITHUB_WORKSPACE/result/" \;
